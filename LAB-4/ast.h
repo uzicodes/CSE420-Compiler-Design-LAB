@@ -42,16 +42,30 @@ public:
 
     string generate_index_code(ofstream& outcode, map<string, string>& symbol_to_temp,
                               int& temp_count, int& label_count) const {
-        // TODO: Implement this method
-        // Should generate code to calculate the array index and return the temp variable
+        if (index) {
+            return index->generate_code(outcode, symbol_to_temp, temp_count, label_count);
+        }
         return "";
     }
 
     string generate_code(ofstream& outcode, map<string, string>& symbol_to_temp,
                         int& temp_count, int& label_count) const override {
-        // TODO: Implement this method
-        // Should generate code for variable access or array access
-        return "";
+        // Increment counter regardless, replicating the "burned temp" quirk
+        string temp = "t" + to_string(temp_count++);
+        
+        if (has_index()) {
+            string idx_temp = generate_index_code(outcode, symbol_to_temp, temp_count, label_count);
+            outcode << temp << " = " << name << "[" << idx_temp << "]\n";
+        } else {
+            // Check if the variable is already in the cache
+            if (symbol_to_temp.find(name) != symbol_to_temp.end()) {
+                return symbol_to_temp[name]; // Return cached temp, discarding the new one
+            }
+            // If not cached, save it to the cache and output
+            symbol_to_temp[name] = temp;
+            outcode << temp << " = " << name << "\n";
+        }
+        return temp;
     }
 
     string get_name() const { return name; }
@@ -68,9 +82,11 @@ public:
 
     string generate_code(ofstream& outcode, map<string, string>& symbol_to_temp,
                         int& temp_count, int& label_count) const override {
-        // TODO: Implement this method
-        // Should generate code for constant values
-        return "";
+        // Generate a new temporary variable (e.g., t0)
+        string temp = "t" + to_string(temp_count++);
+        // Output: t0 = 1
+        outcode << temp << " = " << value << "\n";
+        return temp;
     }
 };
 
@@ -93,9 +109,14 @@ public:
 
     string generate_code(ofstream& outcode, map<string, string>& symbol_to_temp,
                         int& temp_count, int& label_count) const override {
-        // TODO: Implement this method
-        // Should generate code for binary operations
-        return "";
+        // Evaluate left and right sides
+        string left_temp = left->generate_code(outcode, symbol_to_temp, temp_count, label_count);
+        string right_temp = right->generate_code(outcode, symbol_to_temp, temp_count, label_count);
+        
+        // Generate operation: t2 = t0 + t1
+        string res_temp = "t" + to_string(temp_count++);
+        outcode << res_temp << " = " << left_temp << " " << op << " " << right_temp << "\n";
+        return res_temp;
     }
 };
 
@@ -114,9 +135,10 @@ public:
 
     string generate_code(ofstream& outcode, map<string, string>& symbol_to_temp,
                         int& temp_count, int& label_count) const override {
-        // TODO: Implement this method
-        // Should generate code for unary operations
-        return "";
+        string expr_temp = expr->generate_code(outcode, symbol_to_temp, temp_count, label_count);
+        string res_temp = "t" + to_string(temp_count++);
+        outcode << res_temp << " = " << op << expr_temp << "\n";
+        return res_temp;
     }
 };
 
@@ -138,9 +160,22 @@ public:
 
     string generate_code(ofstream& outcode, map<string, string>& symbol_to_temp,
                         int& temp_count, int& label_count) const override {
-        // TODO: Implement this method
-        // Should generate code for assignment operations
-        return "";
+        // Evaluate the right hand side
+        string rhs_temp = rhs->generate_code(outcode, symbol_to_temp, temp_count, label_count);
+        
+        if (lhs->has_index()) {
+            // Array assignment: a[t0] = t1
+            string idx_temp = lhs->generate_index_code(outcode, symbol_to_temp, temp_count, label_count);
+            outcode << lhs->get_name() << "[" << idx_temp << "] = " << rhs_temp << "\n";
+        } else {
+            // Simple variable assignment: a = t3
+            // ONLY update the cache if the variable is already being actively tracked
+            if (symbol_to_temp.find(lhs->get_name()) != symbol_to_temp.end()) {
+                symbol_to_temp[lhs->get_name()] = rhs_temp; 
+            }
+            outcode << lhs->get_name() << " = " << rhs_temp << "\n";
+        }
+        return rhs_temp;
     }
 };
 
@@ -164,8 +199,10 @@ public:
 
     string generate_code(ofstream& outcode, map<string, string>& symbol_to_temp,
                         int& temp_count, int& label_count) const override {
-        // TODO: Implement this method
-        // Should generate code for expression statements
+        if (expr != nullptr) {
+            // Return the generated temp so loops can use it for conditions
+            return expr->generate_code(outcode, symbol_to_temp, temp_count, label_count);
+        }
         return "";
     }
 };
@@ -189,8 +226,12 @@ public:
 
     string generate_code(ofstream& outcode, map<string, string>& symbol_to_temp,
                         int& temp_count, int& label_count) const override {
-        // TODO: Implement this method
-        // Should generate code for all statements in the block
+        // Execute generate_code on each statement within the block
+        for (auto stmt : statements) {
+            if (stmt != nullptr) {
+                stmt->generate_code(outcode, symbol_to_temp, temp_count, label_count);
+            }
+        }
         return "";
     }
 };
@@ -215,8 +256,28 @@ public:
 
     string generate_code(ofstream& outcode, map<string, string>& symbol_to_temp,
                         int& temp_count, int& label_count) const override {
-        // TODO: Implement this method
-        // Should generate code for if-else statements
+        string cond_temp = condition->generate_code(outcode, symbol_to_temp, temp_count, label_count);
+        string l_true = "L" + to_string(label_count++);
+        string l_false = "L" + to_string(label_count++);
+        string l_next = "L" + to_string(label_count++); // Matches teacher's goto L_next quirk
+        
+        outcode << "if " << cond_temp << " goto " << l_true << "\n";
+        outcode << "goto " << l_false << "\n";
+        outcode << l_true << ":\n";
+        
+        if (then_block) {
+            then_block->generate_code(outcode, symbol_to_temp, temp_count, label_count);
+        }
+        
+        outcode << "goto " << l_next << "\n";
+        outcode << l_false << ":\n";
+        
+        if (else_block) {
+            else_block->generate_code(outcode, symbol_to_temp, temp_count, label_count);
+        }
+        
+        outcode << l_next << ":\n";
+        
         return "";
     }
 };
@@ -239,8 +300,24 @@ public:
 
     string generate_code(ofstream& outcode, map<string, string>& symbol_to_temp,
                         int& temp_count, int& label_count) const override {
-        // TODO: Implement this method
-        // Should generate code for while loops
+        string l_start = "L" + to_string(label_count++);
+        string l_true = "L" + to_string(label_count++);
+        string l_false = "L" + to_string(label_count++);
+        
+        outcode << l_start << ":\n";
+        
+        string cond_temp = condition->generate_code(outcode, symbol_to_temp, temp_count, label_count);
+        outcode << "if " << cond_temp << " goto " << l_true << "\n";
+        outcode << "goto " << l_false << "\n";
+        
+        outcode << l_true << ":\n";
+        if (body) {
+            body->generate_code(outcode, symbol_to_temp, temp_count, label_count);
+        }
+        
+        outcode << "goto " << l_start << "\n";
+        outcode << l_false << ":\n";
+        
         return "";
     }
 };
@@ -267,8 +344,41 @@ public:
 
     string generate_code(ofstream& outcode, map<string, string>& symbol_to_temp,
                         int& temp_count, int& label_count) const override {
-        // TODO: Implement this method
-        // Should generate code for for loops
+        // Initialization
+        if (init) {
+            init->generate_code(outcode, symbol_to_temp, temp_count, label_count);
+        }
+        
+        string l_start = "L" + to_string(label_count++);
+        string l_true = "L" + to_string(label_count++);
+        string l_false = "L" + to_string(label_count++);
+        
+        outcode << l_start << ":\n";
+        
+        // Condition checking
+        if (condition) {
+            string cond_temp = condition->generate_code(outcode, symbol_to_temp, temp_count, label_count);
+            outcode << "if " << cond_temp << " goto " << l_true << "\n";
+            outcode << "goto " << l_false << "\n";
+        } else {
+            outcode << "goto " << l_true << "\n";
+        }
+        
+        outcode << l_true << ":\n";
+        
+        // Body
+        if (body) {
+            body->generate_code(outcode, symbol_to_temp, temp_count, label_count);
+        }
+        
+        // Update (e.g., i++)
+        if (update) {
+            update->generate_code(outcode, symbol_to_temp, temp_count, label_count);
+        }
+        
+        outcode << "goto " << l_start << "\n";
+        outcode << l_false << ":\n";
+        
         return "";
     }
 };
@@ -285,8 +395,12 @@ public:
 
     string generate_code(ofstream& outcode, map<string, string>& symbol_to_temp,
                         int& temp_count, int& label_count) const override {
-        // TODO: Implement this method
-        // Should generate code for return statements
+        if (expr != nullptr) {
+            string ret_temp = expr->generate_code(outcode, symbol_to_temp, temp_count, label_count);
+            outcode << "return " << ret_temp << "\n";
+        } else {
+            outcode << "return\n";
+        }
         return "";
     }
 };
@@ -307,8 +421,14 @@ public:
 
     string generate_code(ofstream& outcode, map<string, string>& symbol_to_temp,
                         int& temp_count, int& label_count) const override {
-        // TODO: Implement this method
-        // Should generate code for variable declarations
+        // Output format: // Declaration: <type> <var_name> or <var_name>[<size>]
+        for (const auto& var : vars) {
+            outcode << "// Declaration: " << type << " " << var.first;
+            if (var.second > 0) {
+                outcode << "[" << var.second << "]";
+            }
+            outcode << "\n";
+        }
         return "";
     }
 
@@ -339,8 +459,23 @@ public:
 
     string generate_code(ofstream& outcode, map<string, string>& symbol_to_temp,
                         int& temp_count, int& label_count) const override {
-        // TODO: Implement this method
-        // Should generate code for function declarations
+        // Clear the variable cache so temps don't bleed between functions
+        symbol_to_temp.clear();
+
+        // Output format: \n// Function: <ret_type> <name>(<param_type> <param_name>, ...)
+        outcode << "\n// Function: " << return_type << " " << name << "(";
+        for (size_t i = 0; i < params.size(); ++i) {
+            outcode << params[i].first << " " << params[i].second;
+            if (i + 1 < params.size()) {
+                outcode << ", ";
+            }
+        }
+        outcode << ")\n";
+
+        // Generate code for the function body block
+        if (body != nullptr) {
+            body->generate_code(outcode, symbol_to_temp, temp_count, label_count);
+        }
         return "";
     }
 };
@@ -405,9 +540,19 @@ public:
 
     string generate_code(ofstream& outcode, map<string, string>& symbol_to_temp,
                         int& temp_count, int& label_count) const override {
-        // TODO: Implement this method
-        // Should generate code for function calls
-        return "";
+        // Evaluate each argument and generate 'param tX' immediately
+        for (auto arg : arguments) {
+            if (arg != nullptr) {
+                string arg_temp = arg->generate_code(outcode, symbol_to_temp, temp_count, label_count);
+                outcode << "param " << arg_temp << "\n";
+            }
+        }
+        
+        // Generate 'tY = call func_name, N'
+        string res_temp = "t" + to_string(temp_count++);
+        outcode << res_temp << " = call " << func_name << ", " << arguments.size() << "\n";
+        
+        return res_temp;
     }
 };
 
